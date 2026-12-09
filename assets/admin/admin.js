@@ -1,4 +1,4 @@
-import { uploadProductImage } from './product-upload.mjs?v=1';
+import { uploadProductImage } from './product-upload.mjs?v=2';
 import { matchesProductSearch } from './product-search.mjs?v=1';
 // --- IPORDISE Admin — Firebase Analytics Dashboard ----------------------------
 // Auth: Firebase Email/Password   Data: Firestore   No server required.
@@ -13,7 +13,7 @@ import {
   query, orderBy, limit, where, onSnapshot,
   serverTimestamp, updateDoc,
 } from 'https://www.gstatic.com/firebasejs/12.11.0/firebase-firestore.js';
-// Image uploads use Cloudinary (unsigned preset — no Firebase Storage needed)
+import { getStorage, ref, uploadBytes, getDownloadURL } from 'https://www.gstatic.com/firebasejs/12.11.0/firebase-storage.js';
 
 // --- FIREBASE -----------------------------------------------------------------
 const firebaseConfig = {
@@ -4310,8 +4310,14 @@ const _fpSeasonLabel = v => {
 };
 
 // Upload a single File to Cloudinary; calls progressCb(0–100)
-const _apUploadToCloudinary = (file, progressCb) => uploadProductImage(file, {
+const _apUploadProductImage = (file, progressCb) => uploadProductImage(file, {
   cloud: CLOUDINARY_CLOUD, preset: CLOUDINARY_PRESET, progress: progressCb,
+  async uploadToStorage(image) {
+    const extension = image.type === 'image/jpeg' ? 'jpg' : image.type.split('/')[1];
+    const target = ref(getStorage(fbApp), 'products/' + crypto.randomUUID() + '.' + extension);
+    const uploaded = await uploadBytes(target, image, { contentType: image.type });
+    return getDownloadURL(uploaded.ref);
+  },
 });
 
 // Thumbnail image gallery widget — items: { type:'url'|'file', src, file? }
@@ -4382,7 +4388,7 @@ const _apCreateImageGallery = (wrapEl) => {
         } else {
           if (labelEl) labelEl.textContent = `Uploading image ${done + 1} of ${fileItems.length}\u2026`;
           if (barEl) barEl.style.width = Math.round(10 + (done / Math.max(fileItems.length, 1)) * 75) + '%';
-          const url = await _apUploadToCloudinary(item.file);
+          const url = await _apUploadProductImage(item.file);
           urls.push(url);
           done++;
         }
@@ -5350,7 +5356,7 @@ const initEditProductModal = () => {
       let mainUrl = _mainState.type === 'url' ? _mainState.src : '';
       if (_mainState.type === 'file') {
         progressLabel.textContent = 'Uploading main image...';
-        mainUrl = await _apUploadToCloudinary(_mainState.file);
+        mainUrl = await _apUploadProductImage(_mainState.file);
         progressBar.style.width = '35%';
       }
 
@@ -5364,7 +5370,7 @@ const initEditProductModal = () => {
         } else {
           progressLabel.textContent = `Uploading gallery image ${++done} of ${galleryFiles.length}…`;
           progressBar.style.width = Math.round(35 + (done / Math.max(galleryFiles.length, 1)) * 50) + '%';
-          galleryUrls.push(await _apUploadToCloudinary(item.file));
+          galleryUrls.push(await _apUploadProductImage(item.file));
         }
       }
 

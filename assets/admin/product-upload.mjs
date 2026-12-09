@@ -38,7 +38,7 @@ export async function prepareProductImage(file) {
   return prepared;
 }
 
-export async function uploadProductImage(file, { cloud, preset, progress } = {}) {
+export async function uploadProductImage(file, { cloud, preset, progress, uploadToStorage } = {}) {
   if (completedUploads.has(file)) {
     progress?.(100);
     return completedUploads.get(file);
@@ -59,6 +59,12 @@ export async function uploadProductImage(file, { cloud, preset, progress } = {})
       });
       const payload = await response.json().catch(() => ({}));
       if (!response.ok || !payload.secure_url?.startsWith('https://')) {
+        if (uploadToStorage && /cloud_name is disabled/i.test(payload.error?.message || '')) {
+          const url = await uploadToStorage(prepared);
+          completedUploads.set(file, url);
+          progress?.(100);
+          return url;
+        }
         const error = new Error(payload.error?.message || `Image upload failed (${response.status}).`);
         error.retryable = response.status === 408 || response.status === 429 || response.status >= 500;
         throw error;

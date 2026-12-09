@@ -103,6 +103,21 @@ test('rejects unsupported and empty images before contacting service', async () 
 
 test('admin product uploads use the resilient uploader', async () => {
   const source = await readFile(new URL('../assets/admin/admin.js', import.meta.url), 'utf8');
-  assert.match(source, /import \{ uploadProductImage \} from '\.\/product-upload\.mjs\?v=1'/);
-  assert.match(source, /const _apUploadToCloudinary = \(file, progressCb\) => uploadProductImage\(file/);
+  assert.match(source, /import \{ uploadProductImage \} from '\.\/product-upload\.mjs\?v=2'/);
+  assert.match(source, /const _apUploadProductImage = \(file, progressCb\) => uploadProductImage\(file/);
+});
+
+test('disabled cloud uses backup storage and caches its URL for save retries', async t => {
+  const file = photo();
+  const url = 'https://images.test/backup.jpg';
+  t.mock.method(globalThis, 'fetch', async () =>
+    Response.json({ error: { message: 'cloud_name is disabled' } }, { status: 401 }));
+  const uploadToStorage = t.mock.fn(async image => {
+    assert.equal(image, file);
+    return url;
+  });
+  for (let i = 0; i < 2; i++) {
+    assert.equal(await uploadProductImage(file, { ...options, uploadToStorage }), url);
+  }
+  assert.equal(uploadToStorage.mock.callCount(), 1);
 });
