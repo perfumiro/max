@@ -21,9 +21,11 @@ export async function prepareProductImage(file) {
       const context = canvas.getContext('2d');
       if (context) {
         context.drawImage(image, 0, 0, canvas.width, canvas.height);
-        const blob = await new Promise(resolve => canvas.toBlob(resolve, file.type, 0.85));
+        const outputType = file.type === 'image/jpeg' ? 'image/webp' : file.type;
+        const blob = await new Promise(resolve => canvas.toBlob(resolve, outputType, 0.85));
         if (blob && blob.size < file.size) {
-          prepared = new File([blob], file.name, { type: blob.type });
+          const name = blob.type === 'image/webp' ? file.name.replace(/\.[^.]*$/, '') + '.webp' : file.name;
+          prepared = new File([blob], name, { type: blob.type });
         }
       }
     } catch (_) {
@@ -38,7 +40,28 @@ export async function prepareProductImage(file) {
   return prepared;
 }
 
-export async function uploadProductImage(file, { cloud, preset, progress, uploadToStorage } = {}) {
+function sendImage(endpoint, options, progress) {
+  if (!progress || typeof XMLHttpRequest === 'undefined') return fetch(endpoint, options);
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open('POST', endpoint);
+    for (const [name, value] of Object.entries(options.headers)) xhr.setRequestHeader(name, value);
+    const abort = () => xhr.abort();
+    if (options.signal.aborted) return reject(new DOMException('Upload timed out', 'AbortError'));
+    options.signal.addEventListener('abort', abort, { once: true });
+    xhr.onloadend = () => options.signal.removeEventListener('abort', abort);
+    xhr.upload.onprogress = event => {
+      if (event.lengthComputable) progress(Math.min(99, 100 * event.loaded / event.total));
+    };
+    xhr.onload = () => resolve({ ok: xhr.status >= 200 && xhr.status < 300, status: xhr.status,
+      json: async () => JSON.parse(xhr.responseText) });
+    xhr.onerror = () => reject(new TypeError('Image service unreachable'));
+    xhr.onabort = () => reject(new DOMException('Upload timed out', 'AbortError'));
+    xhr.send(options.body);
+  });
+}
+
+export async function uploadProductImage(file, { endpoint, apiKey, getToken, progress } = {}) {
   if (completedUploads.has(file)) {
     progress?.(100);
     return completedUploads.get(file);
@@ -49,23 +72,15 @@ export async function uploadProductImage(file, { cloud, preset, progress, upload
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), 90000);
     try {
-      const body = new FormData();
-      body.append('file', prepared);
-      body.append('upload_preset', preset);
-      // Let the browser set multipart headers; upload event listeners can force
-      // an unnecessary cross-origin preflight on mobile browsers.
-      const response = await fetch(`https://api.cloudinary.com/v1_1/${cloud}/image/upload`, {
-        method: 'POST', body, signal: controller.signal, credentials: 'omit',
-      });
+      const token = await getToken();
+      if (!token) throw new Error('Admin session expired. Please sign in again.');
+      const response = await sendImage(endpoint, {
+        method: 'POST', body: prepared, signal: controller.signal,
+        headers: { apikey: apiKey, Authorization: 'Bearer ' + token, 'Content-Type': prepared.type },
+      }, progress);
       const payload = await response.json().catch(() => ({}));
       if (!response.ok || !payload.secure_url?.startsWith('https://')) {
-        if (uploadToStorage && /cloud_name is disabled/i.test(payload.error?.message || '')) {
-          const url = await uploadToStorage(prepared);
-          completedUploads.set(file, url);
-          progress?.(100);
-          return url;
-        }
-        const error = new Error(payload.error?.message || `Image upload failed (${response.status}).`);
+        const error = new Error((typeof payload.error === 'string' ? payload.error : payload.error?.message) || `Image upload failed (${response.status}).`);
         error.retryable = response.status === 408 || response.status === 429 || response.status >= 500;
         throw error;
       }

@@ -1,4 +1,4 @@
-import { uploadProductImage } from './product-upload.mjs?v=2';
+import { uploadProductImage } from './product-upload.mjs?v=3';
 import { matchesProductSearch } from './product-search.mjs?v=1';
 // --- IPORDISE Admin — Firebase Analytics Dashboard ----------------------------
 // Auth: Firebase Email/Password   Data: Firestore   No server required.
@@ -13,7 +13,6 @@ import {
   query, orderBy, limit, where, onSnapshot,
   serverTimestamp, updateDoc,
 } from 'https://www.gstatic.com/firebasejs/12.11.0/firebase-firestore.js';
-import { getStorage, ref, uploadBytes, getDownloadURL } from 'https://www.gstatic.com/firebasejs/12.11.0/firebase-storage.js';
 
 // --- FIREBASE -----------------------------------------------------------------
 const firebaseConfig = {
@@ -4309,15 +4308,13 @@ const _fpSeasonLabel = v => {
   return 'All Year';
 };
 
-// Upload a single File to Cloudinary; calls progressCb(0–100)
+const productImagePlaceholder = 'https://ipordise.com/assets/IPORDISE%20LOGO%20HEADER.png';
+
 const _apUploadProductImage = (file, progressCb) => uploadProductImage(file, {
-  cloud: CLOUDINARY_CLOUD, preset: CLOUDINARY_PRESET, progress: progressCb,
-  async uploadToStorage(image) {
-    const extension = image.type === 'image/jpeg' ? 'jpg' : image.type.split('/')[1];
-    const target = ref(getStorage(fbApp), 'products/' + crypto.randomUUID() + '.' + extension);
-    const uploaded = await uploadBytes(target, image, { contentType: image.type });
-    return getDownloadURL(uploaded.ref);
-  },
+  endpoint: SUPABASE_FUNCTIONS_URL + '/admin-product-image',
+  apiKey: SUPABASE_PUBLISHABLE_KEY,
+  getToken: () => auth.currentUser?.getIdToken(),
+  progress: progressCb,
 });
 
 // Thumbnail image gallery widget — items: { type:'url'|'file', src, file? }
@@ -4355,7 +4352,6 @@ const _apCreateImageGallery = (wrapEl) => {
       <input type="file" accept="image/jpeg,image/png,image/webp,image/jpg" multiple style="display:none">`;
     addLabel.querySelector('input').addEventListener('change', (e) => {
       Array.from(e.target.files).forEach(file => {
-        if (file.size > 5 * 1024 * 1024) { toast('Image must be smaller than 5MB.', 'error'); return; }
         items.push({ type: 'file', src: URL.createObjectURL(file), file });
       });
       e.target.value = '';
@@ -4367,7 +4363,6 @@ const _apCreateImageGallery = (wrapEl) => {
   render();
 
   return {
-    hasImages: () => items.length > 0,
     reset: () => {
       items.forEach(it => { if (it.type === 'file') URL.revokeObjectURL(it.src); });
       items = [];
@@ -4388,9 +4383,12 @@ const _apCreateImageGallery = (wrapEl) => {
         } else {
           if (labelEl) labelEl.textContent = `Uploading image ${done + 1} of ${fileItems.length}\u2026`;
           if (barEl) barEl.style.width = Math.round(10 + (done / Math.max(fileItems.length, 1)) * 75) + '%';
-          const url = await _apUploadProductImage(item.file);
+          const url = await _apUploadProductImage(item.file, percent => {
+            if (barEl) barEl.style.width = (10 + 75 * (done + percent / 100) / fileItems.length) + '%';
+          });
           urls.push(url);
           done++;
+          if (barEl) barEl.style.width = Math.round(10 + done / fileItems.length * 75) + '%';
         }
       }
       return urls;
@@ -4516,7 +4514,7 @@ const initAddProductModal = () => {
       <form id="addProductForm" style="padding:16px;display:flex;flex-direction:column;gap:14px">
         <div>
           <label style="font-size:0.75rem;font-weight:600;color:var(--muted);display:block;margin-bottom:8px">
-            Product Images <span style="color:var(--rose)">*</span>
+            Product Images
             <span style="font-weight:400;font-size:0.7rem"> — first image is the main photo</span>
           </label>
           <div id="addProductImagesGallery" style="display:flex;gap:10px;flex-wrap:wrap;align-items:flex-start;padding:2px 0"></div>
@@ -4756,7 +4754,6 @@ const initAddProductModal = () => {
     const addFragranceProfile = { longevity: _aFpLon, longevityLabel: _fpLongevityLabel(_aFpLon), sillage: _aFpSil, sillageLabel: _fpSillageLabel(_aFpSil), season: _aFpSea, seasonLabel: _fpSeasonLabel(_aFpSea) };
     if (!name)                { errEl.textContent = 'Product name is required.'; errEl.style.display = 'block'; return; }
     if (!brand)               { errEl.textContent = 'Brand name is required.'; errEl.style.display = 'block'; return; }
-    if (!gallery.hasImages()) { errEl.textContent = 'Please add at least one product image.'; errEl.style.display = 'block'; return; }
 
     const sizes = {};
     const originalPrices = {};
@@ -4787,22 +4784,17 @@ const initAddProductModal = () => {
     const slug = _apToSlug(name);
     if (!slug) { errEl.textContent = 'Product name is invalid.'; errEl.style.display = 'block'; return; }
 
-    try {
-      const existing = await getDoc(doc(db, 'products', slug));
-      if (existing.exists()) {
-        errEl.textContent = `A product named "${name}" already exists. Use a different name.`;
-        errEl.style.display = 'block'; return;
-      }
-    } catch (_) {}
-
+    if (saveBtn.disabled) return;
     saveBtn.disabled = true;
     saveBtn.innerHTML = '<i class="fas fa-circle-notch fa-spin"></i> Saving...';
     progressEl.style.display = 'block';
     progressBar.style.width = '5%';
 
     try {
+      const existing = await getDoc(doc(db, 'products', slug));
+      if (existing.exists()) throw new Error(`A product named "${name}" already exists. Use a different name.`);
       const allImages = await gallery.getFinalUrls(progressLabel, progressBar);
-      if (!allImages.length) throw new Error('No image URLs returned. Check your Cloudinary preset.');
+      if (!allImages.length) allImages.push(productImagePlaceholder);
       const downloadURL = allImages[0];
 
       progressLabel.textContent = 'Saving product data...';
@@ -4919,7 +4911,7 @@ const initEditProductModal = () => {
               <i class="fas fa-cloud-arrow-up" style="font-size:2rem;color:var(--gold)"></i>
               <span style="font-size:0.9rem;font-weight:700;color:var(--gold)">Change Image</span>
               <span style="font-size:0.75rem;color:var(--muted)">Click to upload or drag and drop</span>
-              <span style="font-size:0.7rem;color:var(--dim);background:var(--s4);padding:3px 12px;border-radius:20px">JPG, PNG, WebP (Max 5MB)</span>
+              <span style="font-size:0.7rem;color:var(--dim);background:var(--s4);padding:3px 12px;border-radius:20px">JPG, PNG, WebP (up to 10 MB after resizing)</span>
             </label>
           </div>
         </div>
@@ -5180,7 +5172,7 @@ const initEditProductModal = () => {
     const emptyEl   = document.getElementById('editMainImgEmpty');
     const removeBtn = document.getElementById('editMainImgRemoveBtn');
     if (_mainState) {
-      imgEl.src = _mainState.type === 'url' ? esc(_mainState.src) : _mainState.src;
+      imgEl.src = _mainState.src;
       imgEl.style.display   = 'block';
       emptyEl.style.display = 'none';
       removeBtn.style.display = 'flex';
@@ -5201,7 +5193,6 @@ const initEditProductModal = () => {
   document.getElementById('editMainImgInput').addEventListener('change', (e) => {
     const file = e.target.files[0];
     if (!file) return;
-    if (file.size > 5 * 1024 * 1024) { toast('Image must be smaller than 5MB.', 'error'); return; }
     if (_mainState?.type === 'file') URL.revokeObjectURL(_mainState.src);
     _mainState = { type: 'file', src: URL.createObjectURL(file), file };
     _renderMain();
@@ -5226,7 +5217,6 @@ const initEditProductModal = () => {
       <input type="file" accept="image/jpeg,image/png,image/webp,image/jpg" multiple style="display:none">`;
     addLabel.querySelector('input').addEventListener('change', (e) => {
       Array.from(e.target.files).forEach(file => {
-        if (file.size > 5 * 1024 * 1024) { toast('Image must be smaller than 5MB.', 'error'); return; }
         if (_galleryItems.length >= 10)   { toast('Maximum 10 gallery images.', 'error'); return; }
         _galleryItems.push({ type: 'file', src: URL.createObjectURL(file), file });
       });
@@ -5292,6 +5282,7 @@ const initEditProductModal = () => {
     const progressBar   = document.getElementById('editProductProgressBar');
     const progressLabel = document.getElementById('editProductProgressLabel');
     const saveBtn       = document.getElementById('saveEditProductBtn');
+    if (saveBtn.disabled) return;
     const saveBtnBottom = document.getElementById('saveEditProductBtnBottom');
     errEl.style.display = 'none';
 
@@ -5303,7 +5294,6 @@ const initEditProductModal = () => {
 
     if (!name)         { errEl.textContent = 'Product name is required.'; errEl.style.display = 'block'; return; }
     if (!brand)        { errEl.textContent = 'Brand name is required.';   errEl.style.display = 'block'; return; }
-    if (!_mainState)   { errEl.textContent = 'A main product image is required.'; errEl.style.display = 'block'; return; }
 
     const description  = (document.getElementById('editProductDescription').value || '').trim();
     const accordsRaw   = document.getElementById('editProductAccordsPicker')._getAccords();
@@ -5353,10 +5343,10 @@ const initEditProductModal = () => {
 
     try {
       // Upload main image if it's a new file
-      let mainUrl = _mainState.type === 'url' ? _mainState.src : '';
-      if (_mainState.type === 'file') {
+      let mainUrl = _mainState?.type === 'url' ? _mainState.src : '';
+      if (_mainState?.type === 'file') {
         progressLabel.textContent = 'Uploading main image...';
-        mainUrl = await _apUploadProductImage(_mainState.file);
+        mainUrl = await _apUploadProductImage(_mainState.file, percent => { progressBar.style.width = (5 + percent * 0.3) + '%'; });
         progressBar.style.width = '35%';
       }
 
@@ -5369,12 +5359,15 @@ const initEditProductModal = () => {
           galleryUrls.push(item.src);
         } else {
           progressLabel.textContent = `Uploading gallery image ${++done} of ${galleryFiles.length}…`;
-          progressBar.style.width = Math.round(35 + (done / Math.max(galleryFiles.length, 1)) * 50) + '%';
-          galleryUrls.push(await _apUploadProductImage(item.file));
+          galleryUrls.push(await _apUploadProductImage(item.file, percent => {
+            progressBar.style.width = (35 + 50 * (done - 1 + percent / 100) / galleryFiles.length) + '%';
+          }));
         }
       }
 
-      const allImages = [mainUrl, ...galleryUrls];
+      const allImages = [mainUrl, ...galleryUrls].filter(Boolean);
+      if (!allImages.length) allImages.push(productImagePlaceholder);
+      mainUrl = allImages[0];
       progressLabel.textContent = 'Saving changes...';
       progressBar.style.width = '90%';
 

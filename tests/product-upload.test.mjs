@@ -3,21 +3,21 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { prepareProductImage, uploadProductImage } from '../assets/admin/product-upload.mjs';
 
-const options = { cloud: 'test-cloud', preset: 'test-preset' };
+const options = { endpoint: 'https://images.test/upload', apiKey: 'test', getToken: async () => 'staff-token' };
 const photo = () => new File(['photo'], 'product.jpg', { type: 'image/jpeg' });
 function fastRetries(t) {
   const realTimeout = globalThis.setTimeout;
   t.mock.method(globalThis, 'setTimeout', (callback, delay) => realTimeout(callback, delay < 90000 ? 0 : delay));
 }
 
-test('uploads multipart image and reuses it when catalog save is retried', async t => {
+test('uploads authenticated image bytes and reuses it when catalog save is retried', async t => {
   let calls = 0;
   t.mock.method(globalThis, 'fetch', async (url, init) => {
     calls++;
-    assert.equal(url, 'https://api.cloudinary.com/v1_1/test-cloud/image/upload');
-    assert.equal(init.body.get('upload_preset'), 'test-preset');
-    assert.equal(init.body.get('file').name, 'product.jpg');
-    assert.equal(init.headers, undefined);
+    assert.equal(url, options.endpoint);
+    assert.equal(init.headers.Authorization, 'Bearer staff-token');
+    assert.equal(init.headers['Content-Type'], 'image/jpeg');
+    assert.equal(await init.body.text(), 'photo');
     return Response.json({ secure_url: 'https://images.test/product.jpg' });
   });
   const file = photo();
@@ -43,9 +43,9 @@ test('permanent service rejection is surfaced without retry', async t => {
   let calls = 0;
   t.mock.method(globalThis, 'fetch', async () => {
     calls++;
-    return Response.json({ error: { message: 'Invalid upload preset' } }, { status: 400 });
+    return Response.json({ error: 'Invalid image' }, { status: 400 });
   });
-  await assert.rejects(uploadProductImage(photo(), options), /Invalid upload preset/);
+  await assert.rejects(uploadProductImage(photo(), options), /Invalid image/);
   assert.equal(calls, 1);
 });
 
@@ -103,21 +103,12 @@ test('rejects unsupported and empty images before contacting service', async () 
 
 test('admin product uploads use the resilient uploader', async () => {
   const source = await readFile(new URL('../assets/admin/admin.js', import.meta.url), 'utf8');
-  assert.match(source, /import \{ uploadProductImage \} from '\.\/product-upload\.mjs\?v=2'/);
+  assert.match(source, /import \{ uploadProductImage \} from '\.\/product-upload\.mjs\?v=3'/);
   assert.match(source, /const _apUploadProductImage = \(file, progressCb\) => uploadProductImage\(file/);
 });
 
-test('disabled cloud uses backup storage and caches its URL for save retries', async t => {
-  const file = photo();
-  const url = 'https://images.test/backup.jpg';
-  t.mock.method(globalThis, 'fetch', async () =>
-    Response.json({ error: { message: 'cloud_name is disabled' } }, { status: 401 }));
-  const uploadToStorage = t.mock.fn(async image => {
-    assert.equal(image, file);
-    return url;
-  });
-  for (let i = 0; i < 2; i++) {
-    assert.equal(await uploadProductImage(file, { ...options, uploadToStorage }), url);
-  }
-  assert.equal(uploadToStorage.mock.callCount(), 1);
+test('expired admin session stops before uploading', async t => {
+  const request = t.mock.method(globalThis, 'fetch');
+  await assert.rejects(uploadProductImage(photo(), { ...options, getToken: async () => null }), /sign in again/);
+  assert.equal(request.mock.callCount(), 0);
 });
